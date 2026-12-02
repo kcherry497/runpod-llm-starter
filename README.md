@@ -107,8 +107,18 @@ More in [docs/architecture.md](docs/architecture.md).
 
 ## Development
 
+Run the console from a clone:
+
 ```bash
+git clone https://github.com/kcherry497/runpod-llm-starter.git
+cd runpod-llm-starter
 python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/llmstarter
+```
+
+Run the tests. `QT_QPA_PLATFORM=offscreen` runs them without opening a window:
+
+```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```
 
