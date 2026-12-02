@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="t d">
+  <title id="t">LLM-on-RunPod starter kit architecture</title>
+  <desc id="d">The console on your computer asks a credential-holding worker to mint a single-use Tailscale key and create a RunPod pod; the pod joins your tailnet, the key is revoked, Ollama pulls the model, and you chat over a private WireGuard tunnel.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker>
+    <marker id="arrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#22d3ee"/></marker>
+    <style>
+      .zone { fill: #0b1222; stroke: #334155; stroke-width: 1.5; }
+      .box { fill: #1e293b; stroke: #475569; stroke-width: 1.2; }
+      .hot { fill: #1e1b4b; stroke: #a78bfa; stroke-width: 1.5; }
+      .ztitle { font: 700 17px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e2e8f0; }
+      .btitle { font: 600 15px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #f1f5f9; }
+      .bsub { font: 12.5px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #94a3b8; }
+      .mono { font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace; fill: #a5f3fc; }
+      .lab { font: 12.5px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #cbd5e1; }
+      .num { font: 700 12px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .line { stroke: #94a3b8; stroke-width: 1.6; fill: none; }
+      .tun { stroke: #22d3ee; stroke-width: 2.5; fill: none; stroke-dasharray: 7 5; }
+      .dot { stroke: #a78bfa; stroke-width: 1.5; fill: none; stroke-dasharray: 3 4; }
+    </style>
+  </defs>
+  <rect width="1200" height="720" rx="22" fill="url(#bg)"/>
+  <text x="40" y="50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="24" font-weight="700" fill="url(#acc)">llm-starter</text>
+  <text x="222" y="50" class="lab" font-size="15">from "Deploy" to a private chat, and where every key lives</text>
+
+  <!-- Your computer -->
+  <rect x="30" y="80" width="370" height="610" rx="16" class="zone"/>
+  <text x="50" y="110" class="ztitle">Your computer</text>
+  <rect x="88" y="130" width="287" height="70" rx="12" class="hot"/>
+  <text x="106" y="160" class="btitle">Console (PySide6)</text>
+  <text x="106" y="182" class="bsub">never holds a key</text>
+  <rect x="88" y="265" width="287" height="80" rx="12" class="box"/>
+  <text x="106" y="295" class="btitle">Worker process</text>
+  <text x="106" y="317" class="mono">runpodkit · tailscalekit</text>
+  <text x="106" y="335" class="bsub">holds keys in its env only</text>
+  <rect x="88" y="410" width="287" height="70" rx="12" class="box"/>
+  <text x="106" y="440" class="btitle">cred-broker or OS keyring</text>
+  <text x="106" y="462" class="bsub">encrypted, local only</text>
+  <rect x="88" y="585" width="287" height="70" rx="12" class="box"/>
+  <text x="106" y="615" class="btitle">Tailscale client</text>
+  <text x="106" y="637" class="bsub">your normal tailnet device</text>
+  <path d="M231 200 V265" class="line" marker-end="url(#arr)"/>
+  <text x="241" y="238" class="lab">JSON lines</text>
+  <path d="M231 410 V345" class="dot" marker-end="url(#arr)"/>
+  <text x="241" y="383" class="lab">keys injected as env</text>
+  <path d="M88 165 H62 V620 H88" class="line" marker-end="url(#arr)"/>
+  <circle cx="62" cy="230" r="10" fill="url(#acc)"/><text x="58" y="234" class="num">7</text>
+  <text x="50" y="520" class="lab" transform="rotate(-90 50 520)">chat http://[fd7a:…]:11434</text>
+
+  <!-- Tailscale API (middle top) and Ollama registry (middle bottom) -->
+  <rect x="470" y="130" width="260" height="70" rx="12" class="box"/>
+  <text x="490" y="160" class="btitle">Tailscale API</text>
+  <text x="490" y="182" class="bsub">auth keys · devices · policy</text>
+  <rect x="470" y="610" width="260" height="60" rx="12" class="box"/>
+  <text x="490" y="637" class="btitle">Ollama registry</text>
+  <text x="490" y="657" class="bsub">model weights</text>
+
+  <!-- RunPod -->
+  <rect x="790" y="80" width="380" height="610" rx="16" class="zone"/>
+  <text x="810" y="110" class="ztitle">RunPod</text>
+  <rect x="815" y="130" width="330" height="70" rx="12" class="box"/>
+  <text x="835" y="160" class="btitle">RunPod API</text>
+  <text x="835" y="182" class="bsub">REST v2 pods · GraphQL GPU prices</text>
+  <rect x="815" y="250" width="330" height="420" rx="14" fill="#111a2e" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="835" y="278" class="btitle">GPU pod</text>
+  <text x="905" y="278" class="mono">llm-starter-ollama</text>
+  <rect x="840" y="300" width="280" height="56" rx="10" class="box"/>
+  <text x="860" y="333" class="btitle">entrypoint</text>
+  <text x="950" y="333" class="bsub">unsets the key, supervises</text>
+  <rect x="840" y="390" width="280" height="64" rx="10" class="hot"/>
+  <text x="860" y="418" class="btitle">tailscaled</text>
+  <text x="860" y="440" class="bsub">userspace · key read from a 0600 file</text>
+  <rect x="840" y="488" width="280" height="64" rx="10" class="hot"/>
+  <text x="860" y="516" class="btitle">Ollama</text>
+  <text x="860" y="538" class="mono">127.0.0.1:11434</text>
+  <rect x="840" y="590" width="280" height="56" rx="10" class="box"/>
+  <text x="860" y="623" class="btitle">/workspace volume</text>
+  <text x="1010" y="623" class="bsub">models · state</text>
+  <path d="M980 356 V390" class="line" marker-end="url(#arr)"/>
+  <path d="M980 454 V488" class="line" marker-end="url(#arr)"/>
+  <path d="M980 200 V250" class="line" marker-end="url(#arr)"/>
+
+  <!-- numbered flows -->
+  <path d="M375 285 C 430 250, 430 175, 470 168" class="line" marker-end="url(#arr)"/>
+  <circle cx="420" cy="230" r="10" fill="url(#acc)"/><text x="416" y="234" class="num">1</text>
+  <text x="436" y="236" class="lab">mint single-use key</text>
+  <path d="M375 300 C 560 300, 650 165, 815 165" class="line" marker-end="url(#arr)"/>
+  <circle cx="600" cy="252" r="10" fill="url(#acc)"/><text x="596" y="256" class="num">2</text>
+  <text x="616" y="258" class="lab">create pod (GPU fallback)</text>
+  <path d="M840 420 C 760 420, 700 260, 640 200" class="line" marker-end="url(#arr)"/>
+  <circle cx="742" cy="350" r="10" fill="url(#acc)"/><text x="738" y="354" class="num">3</text>
+  <text x="652" y="354" class="lab">join tailnet</text>
+  <path d="M375 330 C 470 330, 520 250, 545 200" class="line" marker-end="url(#arr)"/>
+  <circle cx="500" cy="296" r="10" fill="url(#acc)"/><text x="496" y="300" class="num">4</text>
+  <text x="450" y="327" class="lab">revoke key once joined</text>
+  <path d="M840 530 C 780 560, 740 620, 730 640" class="line" marker-end="url(#arr)"/>
+  <circle cx="770" cy="585" r="10" fill="url(#acc)"/><text x="766" y="589" class="num">5</text>
+  <text x="652" y="590" class="lab">ollama pull</text>
+  <path d="M375 620 C 560 620, 640 460, 840 422" class="tun" marker-start="url(#arrA)" marker-end="url(#arrA)"/>
+  <circle cx="560" cy="555" r="10" fill="url(#acc)"/><text x="556" y="559" class="num">6</text>
+  <text x="430" y="540" class="lab" fill="#a5f3fc">private WireGuard tunnel (tailnet only)</text>
+</svg>

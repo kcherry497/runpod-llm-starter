@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "runpod-llm-starter"
+dynamic = ["version"]
+description = "Deploy a private LLM on RunPod and manage it from a desktop console."
+readme = "README.md"
+authors = [{name = "Kevin Cherry"}]
+keywords = ["runpod", "tailscale", "ollama", "llm", "gpu", "pyside6"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6-Essentials>=6.6",
+    "keyring>=24",
+    "runpodkit>=0.3",
+    "tailscalekit>=0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/kcherry497/runpod-llm-starter"
+Issues = "https://github.com/kcherry497/runpod-llm-starter/issues"
+Changelog = "https://github.com/kcherry497/runpod-llm-starter/blob/main/CHANGELOG.md"
+
+[project.gui-scripts]
+llmstarter = "llmstarter.__main__:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["llmstarter*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "llmstarter.__version__"}
+
+[tool.setuptools.package-data]
+llmstarter = ["assets/*.svg"]

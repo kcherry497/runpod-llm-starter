@@ -1,0 +1,6 @@
+include README.md LICENSE CHANGELOG.md
+graft tests
+graft docs
+graft image
+graft scripts
+global-exclude __pycache__ *.py[cod]
