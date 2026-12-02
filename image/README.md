@@ -54,7 +54,7 @@ All supervisor logs use a timestamp-free `LLMSTARTER` prefix on stderr. Tailscal
 | --- | --- |
 | `LLMSTARTER TAILNET_UP ip=<100.x> hostname=<name>` | Join succeeded and an IPv4 address was obtained. |
 | `LLMSTARTER TAILNET_JOIN_FAILED reason=<short reason>` | Join failed; Ollama still starts. |
-| `LLMSTARTER TAILNET_OFF` | No key and no saved state. |
+| `LLMSTARTER TAILNET_OFF` | No usable key and no saved state (also logged after `key_file_write_failed`). |
 | `LLMSTARTER WARNING PUBLIC_BIND ...` | Public bind enabled; Ollama has NO authentication and anyone who can reach the port can use it. |
 | `LLMSTARTER MODEL_PULL_FAILED model=<name> ...` | Requested model remains absent; serving continues. |
 | `LLMSTARTER READY model=<name\|none> tailnet=<ip\|off>` | Server is ready. The model is named only after a successful presence check; join failures report `off`. |
@@ -115,7 +115,7 @@ The GitHub workflow publishes on `image-v*` tag pushes or manual dispatch. It us
 
 ## Troubleshooting
 
-- `TAILNET_JOIN_FAILED`: check whether the key expired or was already used, whether its creator owns the requested tag, and whether the pod has network egress. A failed join never prevents Ollama from starting. A missing socket or exited daemon reports `tailscaled_not_ready`; a failed CLI reports `tailscale_up_rc=<rc>`; missing IPv4 reports `no_ipv4`.
+- `TAILNET_JOIN_FAILED`: check whether the key expired or was already used, whether its creator owns the requested tag, and whether the pod has network egress. A failed join never prevents Ollama from starting. A missing socket or exited daemon reports `tailscaled_not_ready`; a failed CLI reports `tailscale_up_rc=<rc>`; missing IPv4 reports `no_ipv4`. `key_file_write_failed` means neither `/dev/shm` nor `/run` was a writable tmpfs, so the key was dropped without joining; `invalid_key_file*` means the runtime key file failed its ownership, mode or path checks.
 - Saved state: preserve `/workspace/tailscale` with mode 0700. If the ephemeral node was removed, supply a fresh key.
 - `MODEL_PULL_FAILED`: check the model name, registry egress, free space, volume permissions, and the per-attempt timeout. The server stays available; request another model or retry the pull from inside the pod with `OLLAMA_HOST=127.0.0.1:11434 ollama pull <model>`.
 - `OLLAMA_START_FAILED`: check model directory permissions, server output, GPU compatibility, and readiness timeout. These failures stop the container.

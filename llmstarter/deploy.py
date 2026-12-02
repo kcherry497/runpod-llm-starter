@@ -323,13 +323,16 @@ class Deployer:
             if self.monotonic() >= deadline:
                 raise DeployError(f"{model} was not ready after {timeout:g}s")
             self._wait(10)
-        # Warm up: the first request loads the model into VRAM and compiles CUDA kernels (≈30 s on an
-        # A5000 for a 0.5B model, measured), so do it now instead of on the user's first chat.
+        # Warm up: the first request loads the model into VRAM and compiles CUDA kernels, so do it now
+        # instead of on the user's first chat. It must generate several tokens: prompt processing and
+        # token generation compile separately. A 1-token warm-up left ≈12 s of compiling for the first
+        # chat (3.4 tok/s, then 384 tok/s; qwen2.5:0.5b on an RTX A4000, measured 2026-12-02).
         self._step("pull_model", "progress", f"Loading {model} into GPU memory…")
         try:
             self._check_cancel()
-            self.post_json(url + "/api/generate", {"model": model, "prompt": "Hi", "stream": False,
-                                                   "options": {"num_predict": 1}, "keep_alive": "30m"})
+            self.post_json(url + "/api/generate", {"model": model, "prompt": "Count from 1 to 10.", "stream": False,
+                                                   "options": {"num_predict": 16}, "keep_alive": "30m"},
+                           timeout=300)     # ≈100 s for a 0.5B model on an A4000 (measured); big models take longer
         except (urllib.error.URLError, OSError, ValueError) as error:
             self._step("pull_model", "warn", f"Warm-up request failed ({error}); the first chat may be slow.")
         self._check_cancel()          # the warm-up blocks; a Cancel pressed meanwhile still tears down

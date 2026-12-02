@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +xv   # tracing would print the key from PID 1's own stderr (SHELLOPTS=xtrace in the pod env)
 set -uo pipefail
 
 log() { printf 'LLMSTARTER %s\n' "$*" >&2; }
@@ -16,7 +17,7 @@ write_key_file() {
                 authkey_file="$candidate"
                 return 0
             fi
-            if ! rm -f -- "$candidate"; then
+            if ! env -u TS_AUTHKEY rm -f -- "$candidate"; then
                 log 'TAILNET_JOIN_FAILED reason=key_write_cleanup_failed'
             fi
         fi
@@ -25,16 +26,19 @@ write_key_file() {
 }
 
 authkey_file=''
-if [[ "${LLMSTARTER_REEXEC:-}" != 1 ]]; then
+# Our own re-exec always drops TS_AUTHKEY, so a key that is still present means this is the first pass,
+# even if the pod environment also sets LLMSTARTER_REEXEC.
+if [[ "${LLMSTARTER_REEXEC:-}" != 1 || -n "${TS_AUTHKEY+x}" ]]; then
     # Ignore caller-supplied file paths unless this is our re-exec path.
     unset LLMSTARTER_AUTHKEY_FILE LLMSTARTER_REEXEC
     if [[ -n "${TS_AUTHKEY:-}" ]]; then
-        if write_key_file; then
-            # Replacing PID 1 removes the original secret-bearing environ.
-            exec env -u TS_AUTHKEY LLMSTARTER_REEXEC=1 LLMSTARTER_AUTHKEY_FILE="$authkey_file" "$0" "$@"
-        else
+        if ! write_key_file; then
             log 'TAILNET_JOIN_FAILED reason=key_file_write_failed'
+            authkey_file=''
         fi
+        # Replacing PID 1 removes the original secret-bearing environ. This also runs when no key
+        # file could be written: the key-based join is skipped, but the key must not linger in PID 1's environ.
+        exec /usr/bin/env -u TS_AUTHKEY LLMSTARTER_REEXEC=1 LLMSTARTER_AUTHKEY_FILE="$authkey_file" "$0" "$@"
     fi
 else
     authkey_file="${LLMSTARTER_AUTHKEY_FILE:-}"

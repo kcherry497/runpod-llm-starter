@@ -20,7 +20,11 @@ First public release.
   the worker cleans up on SIGTERM, SIGHUP and SIGINT.
 - **Credentials:** the GUI never holds a key. A worker process gets them from
   [cred-broker](https://github.com/kcherry497/cred-broker), the OS keyring or the environment.
-- **Demo image** `docker.io/kcherry/llm-starter-ollama:0.1.0`: Ollama on loopback plus Tailscale in
-  userspace mode; the auth key never appears in argv and is removed from the environment.
+- **Demo image** `docker.io/kcherry/llm-starter-ollama:0.1.1`: Ollama on loopback plus Tailscale in
+  userspace mode; the auth key never appears in argv and is removed from the container's main process
+  environment. Image 0.1.1 also removes it when no in-memory key file can be written, where 0.1.0
+  kept it in that process's environment.
+- **Live tests** (`scripts/e2e.py`, `scripts/gui_e2e.py`): deploy, chat and terminate a real pod through
+  the worker protocol or by clicking through the GUI. They bill, so they need `LLMSTARTER_E2E_BILLS=1`.
 - Built on [runpodkit](https://github.com/kcherry497/runpod-kit) 0.3 and
   [tailscalekit](https://github.com/kcherry497/tailscale-kit) 0.1.

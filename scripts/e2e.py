@@ -1,6 +1,6 @@
 """Live end-to-end test through the real worker (the same JSON protocol the console uses).
 
-    <credential wrapper> python scripts/e2e.py [model]
+    LLMSTARTER_E2E_BILLS=1 <credential wrapper> python scripts/e2e.py [model]
 
 Deploys MODEL (default qwen2.5:0.5b) on the cheapest in-stock GPU, chats with it over the tailnet,
 terminates the pod, and verifies nothing is left behind. Spends real money (a few cents).
@@ -8,10 +8,14 @@ terminates the pod, and verifies nothing is left behind. Spends real money (a fe
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.request
+
+if os.environ.get("LLMSTARTER_E2E_BILLS") != "1":
+    sys.exit("This deploys a real pod and bills your RunPod account. Set LLMSTARTER_E2E_BILLS=1 to run it.")
 
 MODEL = sys.argv[1] if len(sys.argv) > 1 else "qwen2.5:0.5b"
 

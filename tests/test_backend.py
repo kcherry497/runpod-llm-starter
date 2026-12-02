@@ -138,7 +138,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(body["env"]["OLLAMA_MODEL"], "qwen2.5:0.5b")
         self.assertEqual(body["env"]["OLLAMA_KEEP_ALIVE"], "30m")
         self.assertEqual(deployer.warmed[0][0], "http://[fd7a:115c:a1e0::9]:11434/api/generate")
-        self.assertEqual(deployer.warmed[0][1]["options"], {"num_predict": 1})
+        self.assertEqual(deployer.warmed[0][1]["options"], {"num_predict": 16})   # generation compiles too
         self.assertEqual(body["ports"], [])
         self.assertEqual(body["mounts"]["persistent"], {"size": 20, "path": "/workspace"})
         self.assertEqual(body["name"], result["hostname"])

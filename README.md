@@ -112,6 +112,16 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```
 
+Two live tests deploy a real pod on the cheapest fitting GPU, chat with it, and terminate it. They **bill
+your RunPod account** (a few cents) and refuse to run without `LLMSTARTER_E2E_BILLS=1`. Both read
+`RUNPOD_API_KEY` and `TS_API_KEY` from the environment.
+
+```bash
+LLMSTARTER_E2E_BILLS=1 .venv/bin/python scripts/e2e.py                   # through the worker protocol
+LLMSTARTER_E2E_BILLS=1 .venv/bin/python scripts/gui_e2e.py /tmp/shots    # clicks through the real GUI
+GUI_E2E_DRY=1 .venv/bin/python scripts/gui_e2e.py /tmp/shots             # free rehearsal: cancels at billing
+```
+
 ## License
 
 MIT. Not affiliated with or endorsed by RunPod, Tailscale or Ollama.

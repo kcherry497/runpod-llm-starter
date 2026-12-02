@@ -2,5 +2,5 @@
 
 __version__ = "0.1.0"
 
-DEFAULT_IMAGE = "docker.io/kcherry/llm-starter-ollama:0.1.0"
+DEFAULT_IMAGE = "docker.io/kcherry/llm-starter-ollama:0.1.1"
 DEFAULT_TAG = "tag:llm-starter"
