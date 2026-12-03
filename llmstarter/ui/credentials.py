@@ -9,7 +9,7 @@ import shutil
 from PySide6.QtCore import QProcess, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QButtonGroup, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QRadioButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -22,6 +22,14 @@ NAMES = {"runpod": "RunPod", "tailscale": "Tailscale", "docker": "Docker Hub"}
 _ICONS = {"runpod": "server", "tailscale": "network", "docker": "chip"}
 BACKEND_LABELS = {"cred-broker": "cred-broker (recommended)", "keyring": "OS keyring",
                   "env": "Environment variables (advanced)"}
+_EXISTING_CAPTION = "Already installed somewhere else? Choose its src/cred.ts (or a script that runs it)."
+
+
+def _tilde(path: str) -> str:
+    home = os.path.expanduser("~")
+    if home and home != os.sep and (path == home or path.startswith(home + os.sep)):
+        return "~" + path[len(home):]
+    return path
 
 
 def _keyring_usable() -> bool:
@@ -45,6 +53,14 @@ class CredentialsPage(Page):
         self._install_process: QProcess | None = None
         self._install_queue: list[list[str]] = []
         self._checking = False
+        self._broker_entries: dict = {}
+        self._broker_command: list[str] | None = None
+        self._broker_listed: dict = {}
+        self._broker_error: str | None = None
+        self._broker_generation = 0
+        self._choice_generation = 0
+        self._missing_broker_text = ""
+        self._manifest_check: list[str] = []
         self.body.addWidget(widgets.label("Connect your accounts", "h1"))
         self.body.addWidget(widgets.label("You need an account and an API key at RunPod and Tailscale. Docker Hub is "
                                           "optional — only for your own private images.", "muted"))
@@ -136,7 +152,7 @@ class CredentialsPage(Page):
         missing = QVBoxLayout(self._broker_missing)
         missing.setContentsMargins(0, 0, 0, 0)
         missing.setSpacing(8)
-        missing.addWidget(widgets.label("cred-broker is not installed. Install runs:", "muted"))
+        missing.addWidget(widgets.label("cred-broker wasn't found. Install runs:", "muted"))
         for command in creds.install_commands():
             missing.addWidget(widgets.label(shlex.join(command), "mono", selectable=True))
         install_row = QHBoxLayout()
@@ -151,6 +167,17 @@ class CredentialsPage(Page):
         self.install_log.setMaximumHeight(180)
         self.install_log.hide()
         missing.addWidget(self.install_log)
+        existing_row = QHBoxLayout()
+        self.existing_button = widgets.button("Use my existing cred-broker…", None, "link")
+        self.existing_button.clicked.connect(self._choose_broker)
+        existing_row.addWidget(self.existing_button)
+        self._existing_status = widgets.label(_EXISTING_CAPTION, "caption")
+        existing_row.addWidget(self._existing_status, 1)
+        self.forget_broker_button = widgets.button("Forget it", "ghost")
+        self.forget_broker_button.clicked.connect(self._forget_broker)
+        self.forget_broker_button.hide()
+        existing_row.addWidget(self.forget_broker_button)
+        missing.addLayout(existing_row)
         layout.addWidget(self._broker_missing)
         # Installed
         self._broker_ready = QWidget()
@@ -158,9 +185,17 @@ class CredentialsPage(Page):
         ready = QVBoxLayout(self._broker_ready)
         ready.setContentsMargins(0, 0, 0, 0)
         ready.setSpacing(10)
+        using_row = QHBoxLayout()
+        self._broker_using = widgets.label("", "caption", selectable=True)
+        using_row.addWidget(self._broker_using, 1)
+        self.change_broker_button = widgets.button("Change…", "ghost")
+        self.change_broker_button.clicked.connect(self._choose_broker)
+        using_row.addWidget(self.change_broker_button)
+        ready.addLayout(using_row)
         manifest_row = QHBoxLayout()
-        self.manifest_button = widgets.button("Add entries to the cred-broker manifest")
-        self.manifest_button.clicked.connect(self._add_manifest)
+        self.manifest_button = widgets.button("Add missing entries to the manifest")
+        self.manifest_button.clicked.connect(lambda: self._add_manifest())
+        self.manifest_button.hide()             # shown once `cred list` shows an entry is missing
         manifest_row.addWidget(self.manifest_button)
         self._manifest_status = widgets.label("", "caption")
         manifest_row.addWidget(self._manifest_status, 1)
@@ -169,16 +204,20 @@ class CredentialsPage(Page):
         grid.setHorizontalSpacing(14)
         self.broker_pills: dict[str, Pill] = {}
         self.set_buttons: dict[str, QPushButton] = {}
+        self.entry_labels: dict[str, QLabel] = {}
         for row, name in enumerate(creds.CREDENTIALS):
             grid.addWidget(widgets.label(NAMES[name], wrap=False), row, 0)
-            pill = Pill("Not set", "neutral")
+            pill = Pill("Checking…", "neutral")
             self.broker_pills[name] = pill
             grid.addWidget(pill, row, 1)
+            entry = widgets.label("", "caption", wrap=False)
+            self.entry_labels[name] = entry
+            grid.addWidget(entry, row, 2)
             button = widgets.button("Set…")
             button.clicked.connect(lambda _c=False, n=name: self._set_with_broker(n))
             self.set_buttons[name] = button
-            grid.addWidget(button, row, 2)
-        grid.setColumnStretch(3, 1)
+            grid.addWidget(button, row, 3)
+        grid.setColumnStretch(4, 1)
         ready.addLayout(grid)
         self._broker_hint = widgets.label("", "caption")
         ready.addWidget(self._broker_hint)
@@ -356,20 +395,81 @@ class CredentialsPage(Page):
     # ----- refresh ---------------------------------------------------------------------
 
     def refresh(self) -> None:
-        """Re-check broker install/status (local file checks), keyring status (thread) and env presence."""
-        installed = creds.broker_installed()
+        """Re-check the broker (found locally; its entries via `cred list` in a thread), keyring status
+        (thread) and env presence."""
+        installed = creds.broker_installed(self.ctx.broker_path)
         self._broker_missing.setVisible(not installed)
         self._broker_ready.setVisible(installed)
-        status = creds.broker_status()
-        for name, pill in self.broker_pills.items():
-            stored = bool(status.get(name))
-            required = creds.CREDENTIALS[name][4]
-            pill.set_state("Stored" if stored else "Not set", "ok" if stored else ("bad" if required else "neutral"))
+        missing_choice = bool(self.ctx.broker_path and not installed)
+        self.forget_broker_button.setVisible(missing_choice)
+        if missing_choice:
+            self._missing_broker_text = (f"The cred-broker you chose can't be run: {_tilde(self.ctx.broker_path)}. "
+                                         "Choose it again, or forget it to search for one.")
+            self._existing_status.setText(self._missing_broker_text)
+        elif self._missing_broker_text:
+            if self._existing_status.text() == self._missing_broker_text:
+                self._existing_status.setText(_EXISTING_CAPTION)
+            self._missing_broker_text = ""
+        if installed and self.ctx.backend == "cred-broker":
+            self._refresh_broker()
+        else:
+            self._broker_generation += 1
+            self._broker_command = None
+            self._broker_listed = {}
+            self._broker_entries = {}
+            self._manifest_check = []
         for var, pill in self._env_pills.items():
             present = bool(os.environ.get(var))
             pill.set_state("Present" if present else "Missing", "ok" if present else "neutral")
         if self.ctx.backend == "keyring":
             self._refresh_keyring()
+
+    def _refresh_broker(self) -> None:
+        self._broker_generation += 1
+        generation, path = self._broker_generation, self.ctx.broker_path
+        tasks.run_in_thread(lambda: creds.broker_state(path),
+                            lambda state: self._on_broker_state(generation, state),
+                            lambda _message: self._on_broker_state(generation, {"command": None,
+                                                                               "error": "Couldn't check cred-broker.",
+                                                                               "entries": {}}),
+                            parent=self)
+
+    def _on_broker_state(self, generation: int, state: dict) -> None:
+        if generation != self._broker_generation:
+            return          # a newer check is running
+        command = state.get("command")
+        if command:
+            script = _tilde(command[-1])
+            self._broker_using.setText(f"Using cred-broker at {script}")
+        entries = state.get("entries") or {}
+        self._broker_entries = entries
+        error = state.get("error")
+        self._broker_command = command if not error else None
+        self._broker_listed = state.get("listed") or {}
+        for name, pill in self.broker_pills.items():
+            info = entries.get(name) or {}
+            stored, entry = bool(info.get("stored")), info.get("entry")
+            required = creds.CREDENTIALS[name][4]
+            if error:
+                pill.set_state("Unknown", "neutral")
+            else:
+                pill.set_state("Stored" if stored else "Not set", "ok" if stored else ("bad" if required else "neutral"))
+            self.entry_labels[name].setText(f"from {entry}" if entry and entry != name else "")
+        unmatched = [name for name in creds.CREDENTIALS if not (entries.get(name) or {}).get("entry")]
+        # The big button is for what a deploy needs; an optional credential gets "Add entry…" on its row.
+        self.manifest_button.setVisible(not error and any(creds.CREDENTIALS[n][4] for n in unmatched))
+        for name, button in self.set_buttons.items():
+            button.setText("Add entry…" if not error and name in unmatched else "Set…")
+        if error:
+            self._broker_hint.setText(error)
+        elif self._broker_error and self._broker_hint.text() == self._broker_error:
+            self._broker_hint.setText("")
+        self._broker_error = error
+        if self._manifest_check:
+            still = [name for name in self._manifest_check if name in unmatched]
+            self._manifest_check = []
+            if still and not error:
+                self._manifest_elsewhere(still)
 
     def _refresh_keyring(self) -> None:
         def probe() -> tuple[bool, dict]:
@@ -416,6 +516,8 @@ class CredentialsPage(Page):
         if not self._install_queue:
             self._install_status.setText("cred-broker installed.")
             self.install_button.setEnabled(True)
+            self._choice_generation += 1
+            self.ctx.set_broker_path(None)
             self.refresh()
             return
         command = self._install_queue.pop(0)
@@ -443,16 +545,85 @@ class CredentialsPage(Page):
             self._install_status.setText(f"Failed: {shlex.join(command)} ({reason})")
             self.install_button.setEnabled(True)
 
-    def _add_manifest(self) -> None:
+    def _add_manifest(self, only: list[str] | None = None) -> None:
+        missing = [name for name in creds.CREDENTIALS if not (self._broker_entries.get(name) or {}).get("entry")
+                   and (only is None or name in only)]
+        taken = [name for name in missing if name in self._broker_listed]
+        names = [name for name in missing if name not in taken]
+        conflicts = [f"{name} in your manifest sets ${self._broker_listed[name]['env']}, "
+                     f"not ${creds.CREDENTIALS[name][0]}, so it wasn't added. Rename or fix that entry."
+                     for name in taken]
+        self._manifest_check = []
+        if not names:
+            self._manifest_status.setText(" ".join(conflicts))
+            return
         try:
-            added = creds.add_manifest_entries()
+            added = creds.add_manifest_entries(names=names)
         except OSError as error:
             widgets.show_error(self, "Couldn't update the manifest", f"{type(error).__name__}: {error}")
             return
-        self._manifest_status.setText("Added: " + ", ".join(added) if added
-                                      else f"All entries already present in {creds.manifest_path()}")
+        status = "Added: " + ", ".join(added) if added else f"Already in {creds.manifest_path()}: {', '.join(names)}"
+        self._manifest_status.setText(" ".join([status, *conflicts]))
+        # Confirm the broker now lists them; a broker with its own manifest location won't.
+        self._manifest_check = names
+        self.refresh()
+
+    def _manifest_elsewhere(self, names: list[str]) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Your cred-broker uses another manifest")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"{creds.manifest_path()} has entries for {', '.join(names)}, but your cred-broker doesn't list "
+                    "them, so it reads its manifest from somewhere else. Add the entries under Details to that "
+                    "manifest, then click Refresh.")
+        box.setDetailedText("".join("\n" + creds.manifest_entry(name) for name in names).lstrip("\n"))
+        box.exec()
+        self._manifest_status.setText(self._manifest_status.text() +
+                                      " Add the entries to your cred-broker's own manifest.")
+
+    def _forget_broker(self) -> None:
+        self._choice_generation += 1
+        self.ctx.set_broker_path(None)
+        self.refresh()
+
+    def _choose_broker(self) -> None:
+        start = os.path.dirname(self.ctx.broker_path or "") or os.path.expanduser("~")
+        path, _filter = QFileDialog.getOpenFileName(self, "Choose your cred-broker", start,
+                                                    "cred-broker (*.ts *.js);;All files (*)")
+        if not path:
+            return
+        self._choice_generation += 1
+        generation = self._choice_generation
+        if creds.command_for_path(path) is None:
+            self._broker_rejected(generation, "That file can't be run: choose cred-broker's src/cred.ts (bun runs it) "
+                                              "or an executable script.")
+            return
+        self._existing_status.setText("Checking…")
+        self._broker_hint.setText("")
+        tasks.run_in_thread(lambda: creds.broker_state(path),
+                            lambda state: self._broker_chosen(generation, path, state),
+                            lambda _message: self._broker_rejected(generation, "Couldn't check cred-broker."), parent=self)
+
+    def _broker_chosen(self, generation: int, path: str, state: dict) -> None:
+        if generation != self._choice_generation:
+            return
+        if state.get("error") or state.get("command") is None:
+            self._broker_rejected(generation, state.get("error") or "That isn't a cred-broker.")
+            return
+        self.ctx.set_broker_path(path)
+        self._existing_status.setText("")
+        self.refresh()
+
+    def _broker_rejected(self, generation: int, message: str) -> None:
+        if generation != self._choice_generation:
+            return
+        self._existing_status.setText(message)
+        self._broker_hint.setText(message)
 
     def _set_with_broker(self, name: str) -> None:
+        if self._broker_entries and not (self._broker_entries.get(name) or {}).get("entry"):
+            self._add_manifest([name])          # no entry yet: `cred set` would refuse the name
+            return
         url = creds.CREDENTIALS[name][5]
         box = QMessageBox(self)
         box.setWindowTitle(f"Set your {NAMES[name]} key")
@@ -464,7 +635,8 @@ class CredentialsPage(Page):
         box.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
         if box.exec() != QMessageBox.StandardButton.Ok:
             return
-        line = creds.set_command_line(name)
+        entry = (self._broker_entries.get(name) or {}).get("entry")
+        line = creds.set_command_line(name, entry, self._broker_command or creds.broker_command(self.ctx.broker_path))
         argv = creds.terminal_command(line)
         if argv is None:
             manual = QMessageBox(self)

@@ -2,9 +2,8 @@
 
 Import this module before anything from PySide6 or llmstarter.ui. It never touches a real keyring or
 credential: the keyring backend is the null backend, credential environment variables are removed from
-this test process, and settings live in a throwaway temp directory. cred-broker locations are NOT
-redirected (that is the user's configuration); tests needing cred-broker state patch the specific
-`llmstarter.creds` functions instead, and nothing writes to the real broker manifest.
+this test process, and settings live in a throwaway temp directory. Tests never find or run the user's
+cred-broker; tests needing one build a fake with `test_backend.fake_broker` and pass its path.
 """
 from __future__ import annotations
 
@@ -26,6 +25,12 @@ os.environ["XDG_CONFIG_HOME"] = os.path.join(_TMP, "config")
 os.environ.pop("QT_SCALE_FACTOR", None)
 for _name in ("RUNPOD_API_KEY", "TS_API_KEY", "TS_OAUTH_CLIENT_ID", "TS_OAUTH_CLIENT_SECRET", "DOCKER_TOKEN"):
     os.environ.pop(_name, None)
+os.environ.pop("CRED_CMD", None)
+os.environ.pop("CRED_MANIFEST", None)
+os.environ["CRED_BROKER_DIR"] = os.path.join(_TMP, "no-cred-broker")
+os.environ["PATH"] = os.pathsep.join(
+    d for d in os.environ.get("PATH", "").split(os.pathsep)
+    if not (os.path.isfile(os.path.join(d or ".", "cred")) and os.access(os.path.join(d or ".", "cred"), os.X_OK)))
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = Path(__file__).resolve().parent

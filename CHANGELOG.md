@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **Credentials: use the cred-broker you already have.** The console now finds cred-broker through
+  `$CRED_CMD`, a `cred` command on your PATH, the default install, or a broker you choose with
+  "Use my existing cred-broker…", instead of offering to install it again. It asks the broker
+  (`cred list`: names only, never values) and uses whichever stored entry sets `RUNPOD_API_KEY` or
+  `TS_API_KEY`, so keys you stored under other names work without typing them in again. A broker you
+  choose is never swapped for a different one; if it goes missing, the console says so. The worker
+  asks the broker from its own process (`llmstarter.broker_exec`), so the GUI never waits on it.
+- **About** credits the authors.
+- **README:** the Development section shows how to run the console from a clone.
+
 ## [0.1.0] - 2026-12-02
 
 First public release.

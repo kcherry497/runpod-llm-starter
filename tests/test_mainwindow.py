@@ -46,6 +46,14 @@ class MainWindowTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.window.show_page("nope")
 
+    def test_about_credits_the_authors(self) -> None:
+        self.window.show_page("about")
+        support.pump(10)
+        about = self.window.pages["about"]
+        self.assertTrue(about.credits_label.isVisible())
+        self.assertIn("Kevin Cherry", about.credits_label.text())
+        self.assertIn("Morpheus", about.credits_label.text())
+
     def test_home_tiles_open_pages(self) -> None:
         home = self.window.pages["home"]
         for key in PAGES[1:]:

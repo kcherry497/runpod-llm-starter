@@ -26,9 +26,11 @@ def main(out_dir: str) -> int:
     app = support.app("dark")
     from llmstarter.ui.mainwindow import MainWindow
 
-    # Deterministic cred-broker state for the Credentials shot (patched, never redirected).
+    # Deterministic cred-broker state for the Credentials shot.
     with mock.patch.object(creds, "broker_installed", return_value=False), \
-            mock.patch.object(creds, "broker_status", return_value={n: False for n in creds.CREDENTIALS}):
+            mock.patch.object(creds, "broker_state", return_value={
+                "command": None, "error": None, "listed": {},
+                "entries": {n: {"entry": None, "stored": False} for n in creds.CREDENTIALS}}):
         ctx = support.make_context()
         window = MainWindow(ctx, auto_start=False)
     window.resize(1280, 800)

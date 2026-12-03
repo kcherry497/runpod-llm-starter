@@ -51,7 +51,7 @@ class AppContext(QObject):
         self.last_pods: list | None = None
         self.active_deploys: set[int] = set()
         self._state = "stopped"
-        self._command_factory = command_factory if command_factory is not None else creds.worker_command
+        self._command_factory = command_factory if command_factory is not None else self._worker_command
         self._stderr: deque[str] = deque(maxlen=20)
         self._requests: dict[WorkerClient, set[Callable[[dict], None]]] = {}
         self._retired: set[WorkerClient] = set()
@@ -67,7 +67,23 @@ class AppContext(QObject):
     def backend(self) -> str:
         """Return the configured backend or the available local default."""
         name = self.settings.value("worker/backend")
-        return name if name in BACKENDS else "cred-broker" if creds.broker_installed() else "keyring"
+        return name if name in BACKENDS else "cred-broker" if creds.broker_installed(self.broker_path) else "keyring"
+
+    @property
+    def broker_path(self) -> str | None:
+        """The cred-broker the user pointed the console at (its cred.ts or a wrapper), if any."""
+        value = self.settings.value("creds/broker_path")
+        return value if isinstance(value, str) and value else None
+
+    def set_broker_path(self, path: str | None) -> None:
+        """Remember (or forget, with None) an existing cred-broker to use instead of searching for one."""
+        if path:
+            self.settings.setValue("creds/broker_path", path)
+        else:
+            self.settings.remove("creds/broker_path")
+
+    def _worker_command(self, backend: str) -> list[str]:
+        return creds.worker_command(backend, broker_path=self.broker_path)
 
     def set_backend(self, name: str) -> None:
         """Persist a supported credential backend."""

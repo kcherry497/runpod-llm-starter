@@ -3,10 +3,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -355,7 +357,82 @@ class CatalogTests(unittest.TestCase):
             self.assertTrue(catalog.valid_tag(good), good)
 
 
+FAKE_LIST = """Available credentials — use via `cred exec`, never printed:
+
+  github       GitHub token for my repos
+               -> injects $GITHUB_TOKEN | risk: medium
+               note: Expires every 90 days. Example:
+  cred exec github -- gh api user
+a second note line
+  runpod_rest  RunPod API key for REST v2
+               -> injects $RUNPOD_API_KEY | risk: medium
+  tailscale    Tailscale admin API key
+               -> injects $TS_API_KEY | risk: high  [NOT YET STORED]
+
+  usage:  cred exec <name> -- <command...>
+  The value goes into the child's environment only.
+"""
+
+
+def fake_broker(directory: str, name: str = "fake-cred", body: str | None = None) -> str:
+    """A broker stand-in: `list` prints FAKE_LIST; `exec` records names without any secrets."""
+    path = Path(directory) / name
+    if body is None:
+        quoted = "'" + FAKE_LIST.replace("'", "'\"'\"'") + "'"       # builtins only: works with any PATH
+        body = (f'if [ "$1" = list ]; then printf %s {quoted}; '
+                'elif [ "$1" = exec ] && [ "$3" = -- ] && [ "$#" -ge 4 ]; then '
+                'FAKE_CRED_CHAIN="${FAKE_CRED_CHAIN-}$2,"; export FAKE_CRED_CHAIN; shift 3; exec "$@"; '
+                'else exit 2; fi')
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def broker_list(entries: dict[str, dict]) -> str:
+    """Render cmdList's padding in UTF-16 code units, including multi-line notes."""
+    widths = {name: len(name.encode("utf-16-le", "surrogatepass")) // 2 for name in entries}
+    width = max(widths.values())
+    lines = ["Available credentials — use via `cred exec`, never printed:", ""]
+    for name, info in entries.items():
+        lines.append(f"  {name}{' ' * (width - widths[name])}  {info.get('describes', '')}")
+        line = f"  {' ' * width}  -> injects ${info['env']}"
+        if info.get("risk"):
+            line += f" | risk: {info['risk']}"
+        if not info.get("stored", True):
+            line += "  [NOT YET STORED]"
+        lines.append(line)
+        if info.get("note"):
+            lines.append(f"  {' ' * width}  note: {info['note']}")
+    return "\n".join([*lines, "", "  usage:  cred exec <name> -- <command...>", ""])
+
+
 class CredsTests(unittest.TestCase):
+    def test_parse_broker_list_exact_layout(self):
+        manifest = {
+            "my key": {"env": "RUNPOD_API_KEY", "stored": True, "risk": "has [NOT YET STORED] inside"},
+            "rp+prod": {"env": "RUNPOD_API_KEY-OLD", "stored": False},
+            "café": {"env": "TS_API_KEY", "stored": True},
+            "key🔑": {"env": "OTHER", "stored": True,
+                      "note": "Example:\n  fake  header\n       -> injects $RUNPOD_API_KEY"},
+            "rp:prod": {"env": "DOCKER_TOKEN", "stored": True},
+        }
+        expected = {name: {"env": info["env"], "stored": info["stored"]} for name, info in manifest.items()}
+        self.assertEqual(creds.parse_broker_list(broker_list(manifest)), expected)
+        self.assertIsNone(creds.match_entries({"old": expected["rp+prod"]})["runpod"])
+        self.assertIsNone(creds.parse_broker_list("Available credentials\n  nonsense\n"))
+
+    def test_configured_missing_never_falls_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake_broker(d, "cred")
+            missing = str(Path(d) / "missing")
+            env = {"PATH": d, "CRED_CMD": "cred", "CRED_BROKER_DIR": d}
+            with patch.dict(os.environ, env):
+                self.assertIsNone(creds.broker_command(missing))
+                self.assertEqual(creds.broker_candidates(missing), [])
+                self.assertEqual(creds.broker_state(missing), {
+                    "command": None, "error": None, "listed": {},
+                    "entries": {n: {"entry": None, "stored": False} for n in creds.CREDENTIALS}})
+
     def test_manifest_entries_idempotent_and_preserving(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "cfg" / "manifest.yaml"
@@ -379,29 +456,203 @@ class CredsTests(unittest.TestCase):
                     self.assertIn("optional: only", data["docker"]["describes"])
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_broker_status_checks_files_only(self):
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"CRED_STORE_DIR": d}):
-            (Path(d) / "agent").mkdir()
-            (Path(d) / "agent" / "runpod.gpg").write_bytes(b"x")
-            self.assertEqual(creds.broker_status(), {"runpod": True, "tailscale": False, "docker": False})
+    def test_parse_broker_list_handles_multiline_notes(self):
+        entries = creds.parse_broker_list(FAKE_LIST)
+        self.assertEqual(list(entries), ["github", "runpod_rest", "tailscale"])
+        self.assertEqual(entries["runpod_rest"], {"env": "RUNPOD_API_KEY", "stored": True})
+        self.assertEqual(entries["tailscale"], {"env": "TS_API_KEY", "stored": False})
+        self.assertEqual(creds.parse_broker_list("No credentials in /x/manifest.yaml. Add an entry"), {})
+        self.assertIsNone(creds.parse_broker_list("usage: something else"))
+        self.assertIsNone(creds.parse_broker_list(""))
 
-    def test_worker_command_chains(self):
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"CRED_STORE_DIR": d, "CRED_BROKER_DIR": "/opt/cb"}):
-            (Path(d) / "agent").mkdir()
-            for n in ("runpod", "tailscale"):
-                (Path(d) / "agent" / f"{n}.gpg").write_bytes(b"x")
-            cmd = creds.worker_command("cred-broker", python="/py")
-            self.assertEqual(cmd, ["bun", "/opt/cb/src/cred.ts", "exec", "runpod", "--",
-                                   "bun", "/opt/cb/src/cred.ts", "exec", "tailscale", "--",
-                                   "/py", "-m", "llmstarter.worker"])
+    def test_parse_broker_list_width_headers_and_first_name_win(self):
+        text = broker_list({"key🔑": {"env": "FIRST", "stored": True}})
+        duplicate = "  key🔑  duplicate\n         -> injects $SECOND  [NOT YET STORED]\n"
+        text = text.replace("\n  usage:", "\n" + duplicate + "  usage:")
+        text = text.replace("\n\n", "\n    -> injects $IGNORED\n\n", 1)
+        self.assertEqual(creds.parse_broker_list(text), {"key🔑": {"env": "FIRST", "stored": True}})
+        for header in ("  ab x", "   a  x", "  ", "  🔑  x", "  \ud800  x"):
+            with self.subTest(header=repr(header)):
+                self.assertIsNone(creds.parse_broker_list(
+                    f"Available credentials\n{header}\n     -> injects $X\n"))
+
+    def test_match_entries_by_variable(self):
+        rp = {"env": "RUNPOD_API_KEY"}
+        self.assertEqual(creds.match_entries({"runpod": {**rp, "stored": False}, "rp2": {**rp, "stored": True}})["runpod"],
+                         "rp2")                                    # a stored entry beats an empty one
+        self.assertEqual(creds.match_entries({"rp2": {**rp, "stored": True}, "runpod": {**rp, "stored": True}})["runpod"],
+                         "runpod")                                 # then our own name
+        self.assertEqual(creds.match_entries({"runpod": {"env": "OTHER", "stored": True}}),
+                         {"runpod": None, "tailscale": None, "docker": None})
+
+    def test_broker_state_and_chain_use_existing_entries(self):
+        with tempfile.TemporaryDirectory() as d:
+            broker = fake_broker(d)
+            state = creds.broker_state(broker)
+            self.assertEqual(state["command"], [broker])
+            self.assertIsNone(state["error"])
+            self.assertEqual(state["entries"], {"runpod": {"entry": "runpod_rest", "stored": True},
+                                                "tailscale": {"entry": "tailscale", "stored": False},
+                                                "docker": {"entry": None, "stored": False}})
+            self.assertEqual(state["listed"], creds.parse_broker_list(FAKE_LIST))
+            # Only stored credentials are injected, each from the entry that sets its variable.
+            self.assertEqual(creds.broker_chain(state), [broker, "exec", "runpod_rest", "--"])
+            self.assertEqual(creds.broker_chain({**state, "error": "failed"}), [])
+            self.assertEqual(creds.broker_chain({**state, "command": None}), [])
+            both = {n: {"entry": n + "_entry", "stored": True} for n in creds.CREDENTIALS}
+            self.assertEqual(creds.broker_chain({**state, "entries": both}),
+                             [broker, "exec", "runpod_entry", "--", broker, "exec", "tailscale_entry", "--"])
+            self.assertTrue(creds.set_command_line("runpod", "runpod_rest", [broker]).endswith(
+                f"{broker} set runpod_rest"))
+            not_broker = fake_broker(d, "not-cred", "echo hello")
+            self.assertIn("didn't answer like cred-broker", creds.broker_state(not_broker)["error"])
         self.assertEqual(creds.worker_command("keyring", python="/py"),
                          ["/py", "-m", "llmstarter.keyring_exec", "--", "/py", "-m", "llmstarter.worker"])
         self.assertEqual(creds.worker_command("env", python="/py"), ["/py", "-m", "llmstarter.worker"])
         with self.assertRaises(ValueError):
             creds.worker_command("bogus")
 
+    def test_broker_command_search_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            chosen, on_path, bun = fake_broker(d, "chosen"), fake_broker(d, "cred"), fake_broker(d, "bun", "exit 0")
+            ts = Path(d) / "cb" / "src" / "cred.ts"
+            ts.parent.mkdir(parents=True)
+            ts.write_text("// cred-broker")
+            env = {"PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": str(Path(d) / "cb")}
+            with patch.dict(os.environ, env), patch.object(creds, "find_bun", return_value=bun):
+                self.assertEqual(creds.broker_command(chosen), [chosen])            # chosen in the console
+                self.assertEqual(creds.broker_command(), [on_path])                 # `cred` on PATH
+                with patch.dict(os.environ, {"CRED_CMD": f"bun {ts}"}):
+                    self.assertEqual(creds.broker_command(), [bun, str(ts)])  # $CRED_CMD
+                os.remove(on_path)
+                self.assertEqual(creds.broker_command(), [bun, str(ts)])     # default install
+                self.assertIsNone(creds.broker_command(str(Path(d) / "gone.ts")))
+                self.assertEqual(creds.command_for_path(str(ts)), [bun, str(ts)])
+            plain = Path(d) / "plain"
+            plain.write_text("x")
+            self.assertIsNone(creds.command_for_path(str(plain)))                  # not executable
+            with patch.object(creds, "find_bun", return_value=None):
+                self.assertIsNone(creds.command_for_path(str(ts)))                 # .ts without bun
+            with patch.dict(os.environ, {"PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": str(Path(d) / "none")}):
+                self.assertFalse(creds.broker_installed())
+
+    def test_broker_state_replaces_non_utf8_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = FAKE_LIST.replace("GitHub token", r"\377 token")
+            broker = fake_broker(d, body="printf '%b' " + shlex.quote(output))
+            state = creds.broker_state(broker)
+            self.assertIsNone(state["error"])
+            self.assertEqual(state["listed"], creds.parse_broker_list(FAKE_LIST))
+
+    def test_broker_state_errors_never_contain_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            for body, expected in (
+                    ("printf SECRET_MARKER; printf SECRET_MARKER >&2; exit 3", "`list` exited with code 3:"),
+                    ("printf SECRET_MARKER; printf SECRET_MARKER >&2", "didn't answer like cred-broker")):
+                with self.subTest(body=body):
+                    broker = fake_broker(d, body=body)
+                    state = creds.broker_state(broker)
+                    self.assertIn(expected, state["error"])
+                    self.assertNotIn("SECRET_MARKER", state["error"])
+                    self.assertEqual(state["listed"], {})
+                    self.assertEqual(state["entries"], {
+                        n: {"entry": None, "stored": False} for n in creds.CREDENTIALS})
+            for problem in (OSError("SECRET_MARKER"), subprocess.SubprocessError("SECRET_MARKER")):
+                with self.subTest(problem=type(problem).__name__), \
+                        patch.object(creds.subprocess, "run", side_effect=problem):
+                    state = creds.broker_state(broker)
+                    self.assertEqual(state["error"], f"Couldn't run cred-broker: {type(problem).__name__}")
+                    self.assertEqual(state["listed"], {})
+
+    def test_broker_state_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            broker = fake_broker(d, body='if [ "$1" = list ]; then exec sleep 5; fi; exit 2')
+            state = creds.broker_state(broker, timeout=0.5)
+            self.assertEqual(state["error"], "cred-broker didn't answer within 0.5 seconds.")
+            self.assertEqual(state["listed"], {})
+
+    def test_broker_candidates_fallback_dedup_and_first_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            on_path = fake_broker(d, "cred", "printf SECRET_MARKER; exit 4")
+            bun = fake_broker(d, "bun", 'exec /bin/sh "$@"')
+            ts = Path(d) / "cb" / "src" / "cred.ts"
+            ts.parent.mkdir(parents=True)
+            fake_broker(str(ts.parent), ts.name)
+            env = {"PATH": d, "CRED_CMD": on_path, "CRED_BROKER_DIR": str(ts.parent.parent)}
+            with patch.dict(os.environ, env), patch.object(creds, "find_bun", return_value=bun):
+                self.assertEqual(creds.broker_candidates(), [[on_path], [bun, str(ts)]])
+                self.assertEqual(creds.broker_command(), [on_path])
+                state = creds.broker_state()
+                self.assertEqual(state["command"], [bun, str(ts)])
+                self.assertIsNone(state["error"])
+                self.assertEqual(state["listed"], creds.parse_broker_list(FAKE_LIST))
+                # A configured candidate cannot be replaced even when it answers incorrectly.
+                state = creds.broker_state(on_path)
+                self.assertEqual(state["command"], [on_path])
+                self.assertIn("code 4", state["error"])
+                ts.write_text("exit 8\n")
+                state = creds.broker_state()
+                self.assertEqual(state["command"], [on_path])
+                self.assertIn("code 4", state["error"])
+                self.assertNotIn("SECRET_MARKER", state["error"])
+                self.assertEqual(state["listed"], {})
+            os.remove(on_path)
+            with patch.dict(os.environ, {"PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": d}):
+                state = creds.broker_state()
+                self.assertIsNone(state["command"])
+                self.assertIsNone(state["error"])
+                self.assertEqual(state["listed"], {})
+
+    def test_cred_cmd_expands_all_tildes_and_resolves_scripts(self):
+        with tempfile.TemporaryDirectory() as d:
+            chosen = fake_broker(d, "chosen")
+            bun = fake_broker(d, "bun", "exit 0")
+            ts = Path(d) / "cred.ts"
+            ts.write_text("// fake entry point")
+            env = {"HOME": d, "PATH": d, "CRED_CMD": "~/chosen '~/an argument'", "CRED_BROKER_DIR": d}
+            with patch.dict(os.environ, env), patch.object(creds, "find_bun", return_value=bun):
+                self.assertEqual(creds.broker_command(), [chosen, str(Path(d) / "an argument")])
+                with patch.dict(os.environ, {"CRED_CMD": f"{ts} --flag"}):
+                    self.assertEqual(creds.broker_command(), [bun, str(ts), "--flag"])
+                with patch.dict(os.environ, {"CRED_CMD": "chosen --flag"}):
+                    self.assertEqual(creds.broker_command(), ["chosen", "--flag"])
+                for value in ("", " ", "'unterminated", "missing"):
+                    with self.subTest(value=value), patch.dict(os.environ, {"CRED_CMD": value}):
+                        self.assertIsNone(creds._cred_cmd())
+                with patch.dict(os.environ, {"CRED_CMD": "bun ~/cred.ts"}), \
+                        patch.object(creds, "find_bun", return_value=None):
+                    self.assertIsNone(creds._cred_cmd())
+
+    def test_worker_command_does_not_run_broker(self):
+        with tempfile.TemporaryDirectory() as d:
+            broker = fake_broker(d, body='if [ "$1" = list ]; then exec sleep 5; fi; exit 2')
+            with patch.object(creds, "broker_state", side_effect=AssertionError("GUI ran broker")):
+                started = time.monotonic()
+                self.assertEqual(creds.worker_command("cred-broker", python="/py", broker_path=broker),
+                                 ["/py", "-m", "llmstarter.broker_exec", "--broker", broker,
+                                  "--", "/py", "-m", "llmstarter.worker"])
+                self.assertLess(time.monotonic() - started, 0.5)
+                self.assertEqual(creds.worker_command("cred-broker", python="/py"),
+                                 ["/py", "-m", "llmstarter.broker_exec", "--", "/py", "-m", "llmstarter.worker"])
+                self.assertEqual(creds.worker_command("cred-broker")[0], sys.executable)
+
+    def test_set_command_line_preserves_resolved_argv(self):
+        command = ["fake bun", "a path/cred.ts", "--flag"]
+        with patch.object(creds, "broker_cmd", side_effect=AssertionError("resolved again")):
+            line = creds.set_command_line("runpod", "my key", command)
+            self.assertTrue(line.endswith("'fake bun' 'a path/cred.ts' --flag set 'my key'"))
+            self.assertTrue(creds.set_command_line("runpod", command=command).endswith("--flag set runpod"))
+
+    def test_manifest_entries_only_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "manifest.yaml"
+            self.assertEqual(creds.add_manifest_entries(path, names=["docker"]), ["docker"])
+            self.assertNotIn("runpod:", path.read_text())
+
     def test_terminal_and_set_line(self):
-        line = creds.set_command_line("runpod")
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {
+                "PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": d}):
+            line = creds.set_command_line("runpod")
         self.assertIn("cred.ts set runpod", line)
         self.assertIn("never leaves this machine", line)
         with patch("shutil.which", lambda p: "/usr/bin/xterm" if p == "xterm" else None), \
@@ -411,6 +662,74 @@ class CredsTests(unittest.TestCase):
             self.assertEqual(creds.terminal_command('say "x"')[0], "osascript")
         with patch("shutil.which", lambda p: None), patch("platform.system", lambda: "Linux"):
             self.assertIsNone(creds.terminal_command("x"))
+
+
+class BrokerExecTests(unittest.TestCase):
+    def run_launcher(self, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+        command = [sys.executable, "-m", "llmstarter.broker_exec", *args, "--", sys.executable, "-c",
+                   "import os; print(os.environ.get('FAKE_CRED_CHAIN', ''))"]
+        return subprocess.run(command, cwd=Path(__file__).resolve().parents[1],
+                              env={**os.environ, **env, "FAKE_CRED_CHAIN": ""},
+                              capture_output=True, text=True, timeout=30)
+
+    def test_launcher_injects_only_stored_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            broker = fake_broker(d)
+            done = self.run_launcher(["--broker", broker], {})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, "runpod_rest,\n")
+            self.assertEqual(done.stderr, "")
+
+    def test_launcher_reports_errors_and_still_runs_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            broker = fake_broker(d, body="printf SECRET_MARKER; printf SECRET_MARKER >&2; exit 3")
+            missing = str(Path(d) / "missing")
+            for args, expected in ((["--broker", broker], "code 3"),
+                                   (["--broker", missing], "chosen in the console"),
+                                   ([], "cred-broker wasn't found.")):
+                with self.subTest(args=args):
+                    done = self.run_launcher(args, {"PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": d})
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(done.stdout, "\n")
+                    self.assertEqual(len(done.stderr.splitlines()), 1)
+                    self.assertTrue(done.stderr.startswith("llmstarter: "))
+                    self.assertIn(expected, done.stderr)
+                    self.assertTrue(done.stderr.endswith(" Starting the worker without cred-broker credentials.\n"))
+                    self.assertNotIn("SECRET_MARKER", done.stderr)
+
+    def test_launcher_uses_discovery_without_broker_option(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            fake_broker(d, "cred")
+            done = self.run_launcher([], {"PATH": d, "CRED_CMD": "", "CRED_BROKER_DIR": d})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, "runpod_rest,\n")
+            self.assertEqual(done.stderr, "")
+
+    def test_launcher_bad_usage(self) -> None:
+        from llmstarter import broker_exec
+        for args in ([], ["--"], ["--bogus", "--", "x"], ["--broker"], ["--broker", "x", "--"],
+                     ["--broker", "", "--", "x"], ["--broker", "--", "--", "x"], ["x", "--", "y"]):
+            with self.subTest(args=args), patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out, \
+                    patch.object(creds, "broker_state", side_effect=AssertionError("usage ran broker")):
+                self.assertEqual(broker_exec.main(args), 2)
+                self.assertTrue(err.getvalue().startswith("usage: "))
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+                self.assertEqual(out.getvalue(), "")
+
+    def test_launcher_exec_error_and_timeout_argument(self) -> None:
+        from llmstarter import broker_exec
+        state = {"command": ["fake-cred"], "error": None, "listed": {},
+                 "entries": {n: {"entry": None, "stored": False} for n in creds.CREDENTIALS}}
+        with patch.object(creds, "broker_state", return_value=state) as broker, \
+                patch.object(broker_exec.os, "execvp", side_effect=FileNotFoundError("SECRET_MARKER")) as execute, \
+                patch("sys.stderr", new_callable=io.StringIO) as err, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(broker_exec.main(["--broker", "chosen", "--", "missing-worker", "arg"]), 127)
+            broker.assert_called_once_with("chosen", timeout=10)
+            execute.assert_called_once_with("missing-worker", ["missing-worker", "arg"])
+            self.assertEqual(err.getvalue(), "llmstarter: couldn't start missing-worker: FileNotFoundError\n")
+            self.assertEqual(out.getvalue(), "")
 
 
 class WorkerTests(unittest.TestCase):

@@ -10,6 +10,7 @@ from .. import DEFAULT_IMAGE, __version__, creds
 from . import icons, theme, widgets
 from .widgets import Card, Page
 
+CREDITS = "Made by Kevin Cherry and Morpheus, an AI assistant built on Claude by Anthropic."
 LINKS = {
     "runpod-kit": "https://github.com/kcherry497/runpod-kit",
     "tailscale-kit": "https://github.com/kcherry497/tailscale-kit",
@@ -57,6 +58,8 @@ class AboutPage(Page):
         col.addWidget(widgets.label("LLM Starter", "h1"))
         col.addWidget(widgets.label("Deploy an Ollama model on a RunPod GPU and reach it privately over Tailscale.",
                                     "muted"))
+        self.credits_label = widgets.label(CREDITS, "body")
+        col.addWidget(self.credits_label)
         self.version_label = widgets.label(f"Version {__version__}", "body", selectable=True)
         self.image_label = widgets.label("", "caption", selectable=True)
         col.addSpacing(6)
