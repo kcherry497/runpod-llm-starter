@@ -33,6 +33,8 @@ few clicks, without exposing the model to the internet or pasting API keys into 
 You need accounts at **RunPod** (with credit) and **Tailscale** (free), with Tailscale installed and
 signed in on this computer.
 
+Prefer to choose a GPU in the browser? [Deploy Private Ollama with Tailscale on RunPod](https://console.runpod.io/deploy?template=54tgtc07m6). The [template setup guide](image/TEMPLATE.md) covers the Tailscale key, model and connection URL. Eligible template usage can earn the maintainer RunPod credits under the [Template Creator Program](https://docs.runpod.io/accounts-billing/referrals).
+
 New to RunPod? You can use the [project’s optional RunPod referral link](https://runpod.io?ref=f3gv2xd0).
 The maintainer earns RunPod credits on eligible usage. New users who sign up with Google and add at
 least $10 may also receive bonus credits. [RunPod referral terms](https://docs.runpod.io/accounts-billing/referrals)

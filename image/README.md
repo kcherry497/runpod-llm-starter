@@ -24,7 +24,7 @@ Watch for `TAILNET_UP` and `READY`, then connect from an allowed tailnet device 
 
 For RunPod:
 
-1. Select a GPU pod and the image above, preferably a specific release tag.
+1. Open the [published Pod template](https://console.runpod.io/deploy?template=54tgtc07m6) and select an NVIDIA GPU. The template uses `docker.io/kcherry/llm-starter-ollama:0.1.1`. Its defaults are recorded in [runpod-template.json](runpod-template.json).
 2. Attach a network volume or pod volume at `/workspace` for models and Tailscale state. Keep the image entrypoint; leave the container command empty.
 3. Set `TS_AUTHKEY` to the console-minted key. Optionally set `OLLAMA_MODEL` and `TS_HOSTNAME`.
 4. Do **not** expose 11434 in the pod's HTTP/TCP ports.

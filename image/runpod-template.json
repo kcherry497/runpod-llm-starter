@@ -1,0 +1,13 @@
+{
+  "name": "LLM Starter - Private Ollama with Tailscale",
+  "image": "docker.io/kcherry/llm-starter-ollama:0.1.1",
+  "category": "NVIDIA",
+  "disk": 20,
+  "mounts": { "persistent": { "size": 40, "path": "/workspace" } },
+  "ports": [],
+  "env": {},
+  "serverless": false,
+  "startSsh": false,
+  "startJupyter": false,
+  "public": true
+}
